@@ -1,0 +1,202 @@
+# Automated Grant Evaluation Engine (AGEE)
+
+AGEE is a prototype **AI-assisted grant triage tool** modeled on U.S. DOJ / OVW competitive grant workflows.
+
+It has two main personas:
+
+- **Applicant** – securely uploads a proposal and receives status updates (received, in review, funded/not funded).
+- **Grantor / Reviewer** – signs into a **Grantor Dashboard** that surfaces:
+  - AI scores and recommendation labels (Recommended / Needs review / Not recommended)
+  - Structured rationale, excerpts, and file preview
+  - Filters, pagination, and reviewer “New / Reviewed” status
+  - Data export and mini analytics dashboards
+  - A mock **AGEE AI Assistant** chat panel for “explain this score” style questions
+
+The goal is to **reduce reviewer time spent hunting through long PDFs** so they can focus on judgment, tradeoffs, and policy decisions—not copying and pasting text.
+
+---
+
+## High-Level Architecture
+
+> This project is built as a static front-end (HTML/CSS/JS) that talks to a small AWS backend.
+
+**Front-end**
+
+- Static site (e.g., AWS Amplify Hosting / S3 + CloudFront)
+- `index.html` – Applicant + Grantor views, theme toggle, file preview modal, rubric modal
+- `style.css` – DOJ-style dark/light theming, responsive layout, dashboard cards, assistant window
+- `app.js` – Handles:
+  - Cognito authentication
+  - Applicant upload + submit
+  - Reviewer list view, filters, pagination
+  - Details panel, file preview, “reviewed” flags (per-browser)
+  - Floating AGEE AI Assistant (mock chatbot)
+  - Dashboards, CSV export, and rubric modal
+
+**Identity & Auth**
+
+- **Amazon Cognito User Pool**
+  - Groups:
+    - `Applicant`
+    - `Reviewer`
+  - Front-end uses [`amazon-cognito-identity-js`](https://github.com/aws-amplify/amplify-js/tree/main/packages/amazon-cognito-identity-js) via CDN.
+
+**Backend (expected)**
+
+Backed by a small set of REST endpoints, typically implemented via **API Gateway + Lambda**:
+
+- `GET /upload-url` – returns a pre-signed S3 URL for secure uploads.
+- `POST /open-evaluate` – accepts applicant narrative and S3 key, writes a record to DynamoDB and triggers:
+  - **Textract worker Lambda** (for PDF/image OCR)
+  - **Scoring Lambda** using **Anthropic Claude on AWS Bedrock** to:
+    - Compute numeric score (0–100 or 0–10)
+    - Set result label (“Recommended for funding”, “Needs review”, “Not recommended”)
+    - Generate excerpt and structured rationale (eligibility, strengths, weaknesses, equity, etc.).
+- `GET /list-evals` – returns latest evaluations for the logged-in reviewer.
+- `GET /app-file-url` – returns a pre-signed S3 URL for file preview or narrative text fallback.
+- `POST /assistant-chat` – (optional) backs the AGEE Assistant chat with Claude; in this prototype it’s stubbed.
+
+**Data Storage**
+
+- **Amazon S3** – stores uploaded proposal files.
+- **Amazon DynamoDB** – stores evaluation records:
+  - `appId`, `applicantEmail`, `score`, `result`, `status`, `ts`, `excerpt`, `rationale`, `s3Key`, etc.
+- **LocalStorage (browser)** – stores per-reviewer:
+  - Which `appId`s have been marked as **Reviewed**
+  - Theme preference (light/dark)
+
+---
+
+## Features
+
+### Applicant Experience
+
+- **Secure sign-in** via Cognito (`Applicant` group).
+- **DOJ/OVW-style guidance** block:
+  - Eligibility (e.g., unit of government, tribal, nonprofit victim service provider)
+  - Focus areas (DV, SA, stalking, dating violence, coordinated community responses)
+  - Suggested narrative structure:
+    - Problem statement & target population  
+    - Project design & activities  
+    - Capabilities & partnerships  
+    - Outcomes & evaluation  
+    - Budget & sustainability  
+    - Equity / accessibility
+  - Quick template snippets (objectives, impact, budget summary).
+- **Upload & submit**
+  - File upload (`.txt`, `.pdf`, image) with progress bar
+  - Optional narrative text area
+  - If only a `.txt` file is uploaded, the full text is read client-side and sent for evaluation.
+- **Submission confirmation**
+  - Shows file name, email, timestamp
+  - Explains that:
+    - Text extraction + scoring run in the background
+    - Grantors see the AI score and rationale
+    - Applicants **do not** see numeric AI scores, only status and next steps
+- **Applicant notifications (design)**
+  - Backend can send email notifications for:
+    - “Submission received”
+    - “Moved into review”
+    - “Funded” / “Not funded”
+  - For transparency, emails expose **status**, not raw AI scores.
+
+### Grantor / Reviewer Experience
+
+- **Secure sign-in** via Cognito (`Reviewer` group); route to **Grantor Dashboard**.
+- **Filters panel**
+  - Search by Application ID or email
+  - Filter by Result:
+    - All, Recommended for funding, Needs review, Not recommended
+  - Filter by Review status:
+    - All, New, Reviewed (based on local per-browser flags)
+- **Evaluations table**
+  - Paginated, with configurable page size (10/20/50 rows)
+  - Columns:
+    - #, Application ID, Applicant email, Score, Result pill, Review status, Preview, Submitted timestamp
+  - **Result pill colors**
+    - ✅ Green – Recommended for funding  
+    - ⚖️ Yellow – Needs review  
+    - ⚠️ Red – Not recommended
+  - **Review status toggle**
+    - Checkbox + pill (“New” / “Reviewed”), persisted in `localStorage`
+- **Details panel**
+  - Application summary (ID, email, score, result, status, submitted at)
+  - **Score breakdown** popover (“How this AI score was calculated”) that explains:
+    - Eligibility & scope
+    - Problem statement & need
+    - Project design & activities
+    - Capacity & partnerships
+    - Outcomes, data & evaluation
+    - Equity & accessibility
+  - Short interpretation sentence per result type
+  - Excerpt and structured AI rationale
+  - “Open full file” button:
+    - Opens pre-signed S3 URL or narrative text in a new tab
+  - File preview modal (iframe or text fallback)
+
+### Data Export & Analytics
+
+- **Mini dashboard** above the table:
+  - Average score (with count)
+  - Funding mix (% Recommended, % Needs review, % Not recommended)
+  - Workload card:
+    - `<new applications> new · <total> total`
+- **Export**
+  - Export visible evaluations (from `grantorEvals`) to:
+    - **CSV** – includes:
+      - Application ID
+      - Applicant email
+      - Score
+      - Result label
+      - Status
+      - Submitted timestamp (ISO)
+      - Excerpt (truncated)
+      - Rationale (truncated)
+    - **JSON stub** for Excel:
+      - Simple JSON file of the evaluation objects (can later be swapped for real XLSX generation)
+  - Designed so the backend can be extended with `/export-evals?format=csv|xlsx` to produce server-side files.
+
+### Customisable Scoring Rubrics
+
+- **Rubric modal** (from the Grantor Dashboard):
+  - Accessed via “Scoring rubric” button
+  - Displays editable weights for each criterion:
+    - Eligibility & scope
+    - Problem statement & need
+    - Project design & activities
+    - Capacity & partnerships
+    - Outcomes, data & evaluation
+    - Equity & accessibility
+  - Shows **Total weight** and recommends 100%.
+  - “Reset to DOJ-style default” button.
+  - “Save rubric” button:
+    - In this prototype, it’s a front-end stub that can call `POST /rubric` in a full implementation.
+- Narrative:
+  - Program staff can adjust weights per NOFO or funding stream (e.g., dial up equity or outcomes for specific calls).
+  - Rubric definitions can be injected into the Bedrock / Claude prompt used by the scoring Lambda.
+
+### AGEE AI Assistant (Mock Chatbot)
+
+- Floating “🤖” button opens the **AGEE AI Assistant** window.
+- Explains:
+  - How to interpret scores
+  - Why a proposal might be Recommended vs Needs review vs Not recommended
+  - What parts of a narrative to review first
+- Current implementation is **scripted**:
+  - Front-end calls `/assistant-chat` and falls back to local logic if needed.
+  - Designed so a production version can call **Claude via AWS Bedrock**, grounded on:
+    - Score, result label
+    - Excerpt + rationale
+    - (Optionally) proposal narrative
+
+---
+
+## Project Structure
+
+```text
+.
+├── index.html        # Main HTML, Applicant + Grantor UI, modals, assistant
+├── style.css         # Theming, layout, cards, table, assistant UI, rubric modal
+├── app.js            # All front-end behavior and API calls
+├── config.json       # Front-end configuration (API base, Cognito info)
+└── README.md         # This file
