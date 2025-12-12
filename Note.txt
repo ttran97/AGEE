@@ -1,0 +1,9 @@
+API Gateway 
+
+GET /upload-url
+GET /app-file-url
+POST /open-evaluate
+POST /assistant-ai
+GET /list-evals
+
+AWS Eventbridge + Lambda Textract 
